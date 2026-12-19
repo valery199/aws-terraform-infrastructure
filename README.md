@@ -1,194 +1,60 @@
+# AWS infrastructure with Terraform
 
-# AWS Terraform Infrastructure
+[![Terraform CI](https://github.com/valery199/aws-terraform-infrastructure/actions/workflows/terraform.yml/badge.svg)](https://github.com/valery199/aws-terraform-infrastructure/actions/workflows/terraform.yml)
 
-![Terraform](https://img.shields.io/badge/Terraform-7B42BC?logo=terraform&logoColor=white)
-![AWS](https://img.shields.io/badge/AWS-232F3E?logo=amazonaws&logoColor=white)
-![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
-![Terraform CI](https://github.com/valery199/aws-terraform-infrastructure/actions/workflows/terraform.yml/badge.svg)
+How can a public website serve traffic while its web servers stay private? I used Terraform to define an internet-facing Application Load Balancer and two Amazon Linux servers in separate Availability Zones. Only the load balancer can reach the servers on TCP port 8080.
 
-## Project Overview
+**Project status** · [GitHub Actions](https://github.com/valery199/aws-terraform-infrastructure/actions) has passed with a mocked AWS provider. Live deployment and failover remain unverified.
 
-This project demonstrates how to design and provision
-a modular, multi-AZ AWS infrastructure using Terraform.
+[Network module](modules/network/main.tf) · [Web module](modules/web/main.tf) · [Tests](tests/network.tftest.hcl) · [CI workflow](.github/workflows/terraform.yml)
 
-The architecture implements network segmentation,
-load balancing, infrastructure security, automated
-testing, and continuous integration.
-
-## Architecture
+## Request flow
 
 ```mermaid
 flowchart TD
-    U[Internet Users] --> IGW[Internet Gateway]
-
-    subgraph VPC["AWS VPC - 10.0.0.0/16"]
-        IGW --> ALB[Application Load Balancer]
-
-        subgraph AZ1["Availability Zone 1"]
-            PUB1[Public Subnet - 10.0.0.0/24]
-            PRIV1[Private Subnet - 10.0.10.0/24]
-            PRIV1 --- EC1[EC2 Web Server 1]
-        end
-
-        subgraph AZ2["Availability Zone 2"]
-            PUB2[Public Subnet - 10.0.1.0/24]
-            PRIV2[Private Subnet - 10.0.11.0/24]
-            PRIV2 --- EC2[EC2 Web Server 2]
-        end
-
-        ALB --- PUB1
-        ALB --- PUB2
-        ALB -->|HTTP 8080| EC1
-        ALB -->|HTTP 8080| EC2
-    end
+    U["Internet users"] -->|HTTP 80| L["Application Load Balancer"]
+    L -->|HTTP 8080| A["Private EC2 · Zone A"]
+    L -->|HTTP 8080| B["Private EC2 · Zone B"]
 ```
 
-## AWS Services
+The load balancer spans two public subnets. It checks `/` every 30 seconds and expects HTTP 200. Each server returns its hostname so a reviewer can identify which instance answered a request.
 
-- Amazon VPC
-- Amazon EC2
-- Application Load Balancer
-- Amazon EBS
-- AWS Systems Manager Parameter Store
-- Internet Gateway
-- Security Groups
-- Route Tables
+## Design decisions
 
-## Key Features
+| Decision | Reason and trade-off |
+| --- | --- |
+| Isolate the web servers | The private subnets have no internet route. The startup script uses Python and systemd on the Amazon Linux image, so it needs no package downloads or NAT gateway. |
+| Reference security groups | The web tier accepts traffic from the load balancer’s security group on port 8080. The instances have no public IPs or SSH ingress rules. |
+| Protect instance data | Terraform requires IMDSv2 and encrypts each 8 GiB gp3 root volume. |
+| Use two fixed instances | This keeps the lab small. The load balancer checks target health, but replacing a failed instance would require additional automation. |
 
-- Modular and reusable Terraform configuration
-- Multi-Availability Zone architecture
-- Two public and two isolated private subnets
-- EC2 instances without public IP addresses
-- Application Load Balancer with health checks
-- Encrypted EBS volumes
-- IMDSv2 enforcement
-- Restricted security group communication
-- Automated infrastructure testing
-- GitHub Actions continuous integration
+## Run the checks locally
 
-## Repository Structure
-
-```text
-aws-terraform-infrastructure/
-├── .github/
-│   └── workflows/
-│       └── terraform.yml
-├── modules/
-│   ├── network/
-│   │   ├── main.tf
-│   │   ├── variables.tf
-│   │   └── outputs.tf
-│   └── web/
-│       ├── main.tf
-│       ├── variables.tf
-│       └── outputs.tf
-├── tests/
-│   └── network.tftest.hcl
-├── main.tf
-├── variables.tf
-├── outputs.tf
-├── providers.tf
-├── terraform.tfvars.example
-├── .terraform.lock.hcl
-├── .gitignore
-└── README.md
-```
-
-## Prerequisites
-
-- Terraform 1.7 or newer
-- Git
-- AWS account and credentials (deployment only)
-
-## Getting Started
-
-Clone the repository:
+Install Git and Terraform 1.7 or newer. The mock tests require no AWS credentials and create no AWS resources.
 
 ```bash
 git clone https://github.com/valery199/aws-terraform-infrastructure.git
 cd aws-terraform-infrastructure
-```
-
-Initialize Terraform:
-
-```bash
-terraform init
-```
-
-Format and validate:
-
-```bash
-terraform fmt -recursive
+terraform fmt -check -recursive
+terraform init -backend=false
 terraform validate
-```
-
-## Automated Testing
-
-```bash
 terraform test
 ```
 
-Local test results:
+GitHub Actions runs these checks on pushes and pull requests to `main`. The tests assert that Terraform plans two public subnets, two private subnets and two EC2 instances. They do not exercise live routing, server startup or target health.
 
-| Test | Status |
-|------|--------|
-| Network configuration | Passed |
-| Web infrastructure | Passed |
+## Optional AWS verification
 
-Tests use a mocked AWS provider and do not
-provision real AWS resources.
+**Cost warning** · Applying this configuration creates billable resources, including EC2 instances, EBS volumes and a load balancer. This demo serves plain HTTP. Use only sample data.
 
-## CI Pipeline
+1. Configure AWS credentials for a sandbox account. Review the [input variables](variables.tf) and confirm the account and region.
+2. Run `terraform init`, then `terraform plan`. Review the proposed changes before running `terraform apply`.
+3. In the EC2 console, check that both targets are healthy and that neither instance has a public IPv4 address.
+4. Run `terraform output -raw application_url` and open the URL. Expect the heading **AWS Terraform Portfolio** and a server hostname. A single response confirms only one server answered.
+5. Run `terraform destroy` from the same directory and review the deletion plan. Confirm the lab resources are gone in AWS.
 
-GitHub Actions automatically performs:
+For production, I would add HTTPS, monitoring, a managed scaling group and a remote Terraform backend with state locking.
 
-1. Terraform installation
-2. Formatting verification
-3. Provider and module initialization
-4. Configuration validation
-5. Automated infrastructure testing
+---
 
-The pipeline runs on pushes and pull requests
-targeting the main branch.
-
-## Optional AWS Deployment
-
-Configure AWS credentials before deployment.
-
-```bash
-terraform plan
-terraform apply
-```
-
-Review the execution plan before approving.
-
-To remove deployed resources:
-
-```bash
-terraform destroy
-```
-
-## Cost and Security Considerations
-
-This project is a demonstration environment.
-
-- EC2, EBS and ALB resources may incur charges.
-- Private subnets have no direct internet access.
-- No NAT Gateway is provisioned.
-- HTTP is used for demonstration purposes.
-- Production deployments should include HTTPS,
-  monitoring, remote state and additional controls.
-
-Local validation and mock tests have passed.
-Live AWS deployment has not been performed.
-
-## Author
-
-**Valery Nyandja Chuimi**
-
-Cloud Engineer | DevOps Engineer | AWS | Azure |
-Terraform | Linux | Infrastructure Automation
-
-- GitHub: https://github.com/valery199
-- LinkedIn: https://www.linkedin.com/in/valery-nyandja-831a07173/
+**Valery Nyandja Chuimi** · [GitHub](https://github.com/valery199) · [LinkedIn](https://www.linkedin.com/in/valery-nyandja-831a07173/)
